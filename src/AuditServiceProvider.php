@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace MyBeast\Audit\Laravel;
 
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Support\ServiceProvider;
 use MyBeast\Audit\Laravel\Console\ShipCommand;
 use MyBeast\Audit\Laravel\Outbox\Outbox;
@@ -36,6 +37,7 @@ final class AuditServiceProvider extends ServiceProvider
                 $settings->sending() ? new ServiceClient((string) $settings->url(), (string) $settings->secret(), $settings->timeout()) : null,
                 $settings,
                 $app['cache']->store(),
+                $app->make(ExceptionHandler::class),
             );
         });
     }
@@ -58,7 +60,8 @@ final class AuditServiceProvider extends ServiceProvider
 
         if ($settings->schedule()) {
             $this->callAfterResolving(Schedule::class, function (Schedule $schedule): void {
-                $schedule->command('audit:ship')->everyMinute()->withoutOverlapping()->onOneServer();
+                // Named as it was before the option: a tool that watches tasks by their names keeps its history.
+                $schedule->command('audit:ship --scheduled')->description('audit:ship')->everyMinute()->withoutOverlapping()->onOneServer();
             });
         }
     }

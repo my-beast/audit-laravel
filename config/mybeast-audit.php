@@ -38,7 +38,8 @@ return [
     ],
 
     'ship' => [
-        // true: audit:ship runs every minute on one server (the scheduler must run: schedule:work or cron).
+        // true: audit:ship runs every minute on one server (the scheduler must run: schedule:work or cron). false: put
+        // `audit:ship --scheduled` on your schedule yourself.
         'schedule' => true,
 
         // Events in one request (the service takes at most 500), and requests in one run.

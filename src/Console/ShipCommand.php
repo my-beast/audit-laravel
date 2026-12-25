@@ -12,7 +12,8 @@ final class ShipCommand extends Command
 {
     protected $signature = 'audit:ship
         {--status : Only say what waits in the outbox, and what the service refused}
-        {--retry-refused : Put the refused events back in line (after fixing what the service said), then send}';
+        {--retry-refused : Put the refused events back in line (after fixing what the service said), then send}
+        {--scheduled : For a line on the schedule: events that wait are no failed task}';
 
     protected $description = 'Send the audit outbox to services.my-beast.com/audit, in order, and forget what the service confirmed';
 
@@ -48,7 +49,9 @@ final class ShipCommand extends Command
         if ($report->stopped !== null) {
             $this->error($report->stopped.' They wait in the outbox; the next run sends them in order.');
 
-            return self::FAILURE;
+            // Nothing is lost, and the scheduler's next run comes in a minute: no failed task. Laravel reports each of
+            // those as an exception, one a minute; the shipper reports one an hour, once an event has waited that long.
+            return $this->option('scheduled') ? self::SUCCESS : self::FAILURE;
         }
 
         return self::SUCCESS;

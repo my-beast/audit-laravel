@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace MyBeast\Audit\Laravel\Transport;
 
 use Illuminate\Contracts\Cache\Repository as Cache;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
@@ -22,11 +23,17 @@ final readonly class Shipper
 {
     private const LOCK = 'mybeast-audit:ship';
 
+    /** Why it was last said that events wait: forgotten after an hour, or with the first run that gets through. */
+    private const WAITS = 'mybeast-audit:waits';
+
+    private const AN_HOUR = 3600;
+
     public function __construct(
         private Outbox $outbox,
         private ?ServiceClient $client,
         private Settings $settings,
         private Cache $cache,
+        private ExceptionHandler $errors,
     ) {}
 
     public function ship(): ShipReport
@@ -65,7 +72,7 @@ final readonly class Shipper
             try {
                 $response = $this->client->send(array_map(fn (OutboxRow $row): string => $row->payload, $rows));
             } catch (TransportFailed $e) {
-                return $this->stop($rows, $e->getMessage(), $kept, $duplicates, $refused);
+                return $this->stop($rows, 'away', $e->getMessage(), $kept, $duplicates, $refused);
             }
 
             if ($response->status() === 413 && count($rows) > 1) {
@@ -84,19 +91,23 @@ final readonly class Shipper
             }
 
             if (! $response->successful()) {
-                return $this->stop($rows, $this->why($response), $kept, $duplicates, $refused);
+                return $this->stop($rows, $response->serverError() ? 'away' : "status {$response->status()}", $this->why($response), $kept, $duplicates, $refused);
             }
 
             $done = $this->settle($rows, $response);
 
             if ($done === null) {
-                return $this->stop($rows, 'The service answered without a result for each event.', $kept, $duplicates, $refused);
+                return $this->stop($rows, 'no results', 'The service answered without a result for each event.', $kept, $duplicates, $refused);
             }
 
             [$k, $d, $r] = $done;
             $kept += $k;
             $duplicates += $d;
             $refused += $r;
+        }
+
+        if ($kept + $duplicates + $refused > 0) {
+            $this->cache->forget(self::WAITS);
         }
 
         return new ShipReport($kept, $duplicates, $refused);
@@ -154,13 +165,39 @@ final readonly class Shipper
         ]);
     }
 
-    /** @param  list<OutboxRow>  $rows */
-    private function stop(array $rows, string $why, int $kept, int $duplicates, int $refused): ShipReport
+    /**
+     * @param  list<OutboxRow>  $rows
+     * @param  string  $kind  what makes the reason another one: no answer, a 502 and a 504 are one, a 402 is not
+     */
+    private function stop(array $rows, string $kind, string $why, int $kept, int $duplicates, int $refused): ShipReport
     {
         $this->outbox->tried(array_map(fn (OutboxRow $row): int => $row->id, $rows), $why);
-        Log::warning('My Beast audit: events wait in the outbox', ['reason' => $why]);
+
+        // The run comes every minute: said when it begins, when the reason is another one, and once an hour while it lasts.
+        if ($this->cache->get(self::WAITS) !== $kind) {
+            $this->cache->put(self::WAITS, $kind, self::AN_HOUR);
+            $this->say($why);
+        }
 
         return new ShipReport($kept, $duplicates, $refused, stopped: $why);
+    }
+
+    /**
+     * A line in the log at first: most often the service is back in minutes. Once the oldest event has waited an hour the
+     * app's own error handling hears of it, for a wrong secret or an ended plan does not pass, and a trail that has
+     * stopped must not be a warning that nobody reads.
+     */
+    private function say(string $why): void
+    {
+        ['waiting' => $waiting, 'oldest' => $oldest] = $this->outbox->status();
+
+        if ($oldest !== null && Carbon::parse($oldest, 'UTC')->getTimestamp() <= Carbon::now()->getTimestamp() - self::AN_HOUR) {
+            $this->errors->report(new EventsWait("My Beast audit: {$waiting} event(s) wait in the outbox, the oldest since {$oldest} UTC. {$why}"));
+
+            return;
+        }
+
+        Log::warning('My Beast audit: events wait in the outbox', ['reason' => $why, 'waiting' => $waiting, 'oldest' => $oldest]);
     }
 
     private function why(Response $response): string

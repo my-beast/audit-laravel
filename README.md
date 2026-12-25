@@ -70,7 +70,7 @@ DB::transaction(function () use ($customer, $operator, $reason) {
 ## Ship
 
 ```bash
-php artisan audit:ship                   # what the scheduler runs: send, in order
+php artisan audit:ship                   # send, in order (the scheduler runs it every minute, with --scheduled)
 php artisan audit:ship --status          # what waits, since when, the last error, what the service refused
 php artisan audit:ship --retry-refused   # refused events back in line, after fixing the cause (a clock, …)
 ```
@@ -80,7 +80,14 @@ php artisan audit:ship --retry-refused   # refused events back in line, after fi
 | kept, or kept already (`duplicate`) | forgets the row |
 | refused, with a reason | keeps the row aside (`refused_at`, `refusal`), logs an error, never resends it as it is; the ones after it go on |
 | 413 too big | sends the same events in half batches |
-| 401, 429, 5xx, no answer | stops; everything waits; the next run starts again from the same oldest event |
+| 401, 402, 429, 5xx, no answer | stops; everything waits; the next run starts again from the same oldest event |
+
+While a run stops so, the log says that events wait: when it begins, when the reason changes and once an hour. Once an
+event has waited for an hour, your app's error handling hears of it instead, once an hour (an `EventsWait`, with how
+many wait, since when and why): a wrong secret or an ended plan does not pass by itself. For the scheduler
+(`--scheduled`, which the SDK sets) such a run is no failed task, as nothing is lost and the next minute tries again;
+run by hand, `audit:ship` ends with exit code 1. If you put it on your schedule yourself (`ship.schedule` is `false`),
+add `--scheduled` to your line.
 
 An event is sent once it is `ship.settle_seconds` old (2): a transaction that committed late with a lower id is not
 overtaken by one that committed first.

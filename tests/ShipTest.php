@@ -7,12 +7,16 @@ namespace MyBeast\Audit\Laravel\Tests;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request;
+use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Http;
 use MyBeast\Audit\Laravel\Events\Actor;
 use MyBeast\Audit\Laravel\Events\Target;
 use MyBeast\Audit\Laravel\Facades\Audit;
+use MyBeast\Audit\Laravel\Transport\EventsWait;
 
 /** audit:ship: the outbox to the service in order, forgetting only what it confirmed - and nothing lost while it is down. */
 final class ShipTest extends TestCase
@@ -64,6 +68,62 @@ final class ShipTest extends TestCase
         $this->artisan('audit:ship')->expectsOutputToContain('Sent 4 event(s)')->assertSuccessful();
         $this->assertSame([...$first, ...$later], $arrived);
         $this->assertSame([], $this->outbox());
+    }
+
+    public function test_for_the_scheduler_events_that_wait_are_no_failure_and_said_once_an_hour(): void
+    {
+        Exceptions::fake();
+        $this->record(2);
+        $answer = null;
+        Http::fake([self::URL.'/v1/events' => function (Request $request) use (&$answer) {
+            return $answer($request);
+        }]);
+        $said = [];
+        config(['logging.default' => 'null']);
+        Event::listen(MessageLogged::class, function (MessageLogged $line) use (&$said): void {
+            $said[] = $line->message.' '.($line->context['reason'] ?? '');
+        });
+        // The scheduler's runs of so many minutes: how many lines they gave the log, and what the app's error handling.
+        $minutes = function (int $count) use (&$said): array {
+            $before = [count($said), count(Exceptions::reported())];
+
+            for ($i = 0; $i < $count; $i++) {
+                $this->artisan('audit:ship', ['--scheduled' => true])->assertSuccessful();
+                $this->travel(1)->minutes();
+            }
+
+            return [count($said) - $before[0], count(Exceptions::reported()) - $before[1]];
+        };
+
+        // Away for not quite an hour: one line. A gateway in front answers a 502 now and then: the same outage.
+        $try = 0;
+        $answer = function () use (&$try) {
+            return ++$try % 3 === 0 ? Http::response('', 502) : throw new ConnectionException('cURL error 28: timed out after '.(3000 + $try).' milliseconds');
+        };
+        $this->assertSame([1, 0], $minutes(58));
+
+        // Events have waited for an hour: that is for the app's error handling, once an hour, whatever LOG_LEVEL is.
+        $this->assertSame([0, 2], $minutes(92));
+        $this->assertCount(2, $this->outbox());
+
+        // Another reason is news: the plan has ended.
+        $answer = fn () => Http::response(['message' => 'The subscription has ended.'], 402);
+        $this->assertSame([0, 1], $minutes(20));
+        $last = Exceptions::reported()[2];
+        $this->assertInstanceOf(EventsWait::class, $last);
+        $this->assertMatchesRegularExpression('/^My Beast audit: 2 event\(s\) wait in the outbox, the oldest since [\d :.-]+ UTC\. The service answered 402: The subscription has ended\.$/', $last->getMessage());
+
+        // Taken again, and refused anew a few minutes later: said at once, as a line again.
+        $answer = fn (Request $request) => Http::response(self::answer($request));
+        $this->assertSame([0, 0], $minutes(2));
+        $this->assertSame([], $this->outbox());
+        $this->record(1);
+        $this->travel(1)->minutes();
+        $answer = fn () => Http::response(['message' => 'The subscription has ended.'], 402);
+        $this->assertSame([1, 0], $minutes(2));
+
+        // By hand it is a failure, as before: whoever runs it wants to know.
+        $this->artisan('audit:ship')->expectsOutputToContain('They wait in the outbox')->assertFailed();
     }
 
     public function test_a_busy_or_unknowing_service_keeps_everything_waiting(): void
@@ -169,6 +229,8 @@ final class ShipTest extends TestCase
             ->first(fn ($event): bool => str_contains((string) $event->command, 'audit:ship'));
 
         $this->assertNotNull($event);
+        $this->assertStringEndsWith('audit:ship --scheduled', (string) $event->command);
+        $this->assertSame('audit:ship', $event->description);
         $this->assertSame('* * * * *', $event->expression);
         $this->assertTrue($event->onOneServer);
         $this->assertTrue($event->withoutOverlapping);
