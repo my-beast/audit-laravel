@@ -234,6 +234,7 @@ final class ShipTest extends TestCase
         $this->assertSame('* * * * *', $event->expression);
         $this->assertTrue($event->onOneServer);
         $this->assertTrue($event->withoutOverlapping);
+        $this->assertSame(10, $event->expiresAt);
     }
 
     /** @return list<string> the event ids, in the order recorded */

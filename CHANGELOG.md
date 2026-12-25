@@ -14,6 +14,8 @@ This changes by itself with the update:
   - Whoever watches that run's exit code hears of it by that exception now. Run by hand, `audit:ship` ends with exit
     code 1 as before.
   - If you put `audit:ship` on your schedule yourself (`ship.schedule` is `false`), add `--scheduled` to your line.
+- **A killed run holds its place for ten minutes, not for a day.** After a run was killed (out of memory, a reboot),
+  Laravel's scheduler left `audit:ship` out for 24 hours. Nothing was sent meanwhile, and nothing said so.
 
 ## 0.1.0 - 2026-11-01
 

@@ -60,8 +60,10 @@ final class AuditServiceProvider extends ServiceProvider
 
         if ($settings->schedule()) {
             $this->callAfterResolving(Schedule::class, function (Schedule $schedule): void {
-                // Named as it was before the option: a tool that watches tasks by their names keeps its history.
-                $schedule->command('audit:ship --scheduled')->description('audit:ship')->everyMinute()->withoutOverlapping()->onOneServer();
+                // Named as it was before the option: a tool that watches tasks by their names keeps its history. A run
+                // that was killed holds its place for ten minutes, as the shipper's own lock does - Laravel's default
+                // is a day.
+                $schedule->command('audit:ship --scheduled')->description('audit:ship')->everyMinute()->withoutOverlapping(10)->onOneServer();
             });
         }
     }
